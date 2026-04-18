@@ -1,0 +1,638 @@
+"""MCP Server for Plate Assure API - Test Projects, Suites, Cases, Runs, and AI Test Generation."""
+
+import asyncio
+import json
+import os
+from typing import Any
+
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+from mcp.server.sse import SseServerTransport
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.responses import JSONResponse
+from mcp.types import (
+    Tool,
+    TextContent,
+    CallToolResult,
+)
+
+from .client import PlateTestClient, PlateTestAPIError, _request_token
+from .config import settings
+
+
+# Initialize MCP server
+server = Server("plate-assure-mcp")
+
+# Global client instance
+_client: PlateTestClient | None = None
+
+
+def get_client() -> PlateTestClient:
+    """Get or create the Plate Test Automation API client."""
+    global _client
+    if _client is None:
+        _client = PlateTestClient(
+            base_url=settings.plate_assure_api_url,
+            timeout=settings.request_timeout
+        )
+    return _client
+
+
+def format_response(data: Any) -> str:
+    """Format response data as JSON string."""
+    return json.dumps(data, indent=2, default=str)
+
+
+@server.list_tools()
+async def list_tools() -> list[Tool]:
+    """List all available tools for interacting with Plate Test Automation API."""
+    return [
+        # ===== Health =====
+        Tool(
+            name="test_health_check",
+            description="Check if the Plate Test Automation service is healthy and running",
+            inputSchema={
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        ),
+        
+        # ===== Test Projects =====
+        Tool(
+            name="test_list_projects",
+            description="Get all test automation projects",
+            inputSchema={
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        ),
+        Tool(
+            name="test_get_project",
+            description="Get a specific test project by ID",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"}
+                },
+                "required": ["project_id"]
+            }
+        ),
+        Tool(
+            name="test_create_project",
+            description="Create a new test automation project",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Test project name"},
+                    "description": {"type": "string", "description": "Test project description"},
+                    "base_url": {"type": "string", "description": "Base URL for the application under test"},
+                    "framework": {"type": "string", "description": "Test framework (playwright, cypress)"},
+                    "language": {"type": "string", "description": "Programming language (typescript, javascript, python)"}
+                },
+                "required": ["name", "base_url"]
+            }
+        ),
+        Tool(
+            name="test_update_project",
+            description="Update an existing test project",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"},
+                    "name": {"type": "string", "description": "New project name"},
+                    "description": {"type": "string", "description": "New project description"},
+                    "base_url": {"type": "string", "description": "New base URL"},
+                    "status": {"type": "string", "description": "Project status (active, archived)"}
+                },
+                "required": ["project_id"]
+            }
+        ),
+        Tool(
+            name="test_delete_project",
+            description="Delete a test project",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"}
+                },
+                "required": ["project_id"]
+            }
+        ),
+        
+        # ===== Test Suites =====
+        Tool(
+            name="test_list_suites",
+            description="Get all test suites, optionally filtered by project",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "Optional: Filter by project ID"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="test_get_suite",
+            description="Get a specific test suite with its test cases",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "The test suite ID"}
+                },
+                "required": ["suite_id"]
+            }
+        ),
+        Tool(
+            name="test_create_suite",
+            description="Create a new test suite",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "Parent project ID"},
+                    "name": {"type": "string", "description": "Test suite name"},
+                    "description": {"type": "string", "description": "Test suite description"},
+                    "status": {"type": "string", "description": "Suite status (draft, active, archived)"}
+                },
+                "required": ["project_id", "name"]
+            }
+        ),
+        Tool(
+            name="test_update_suite",
+            description="Update an existing test suite",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "The test suite ID"},
+                    "name": {"type": "string", "description": "New suite name"},
+                    "description": {"type": "string", "description": "New suite description"},
+                    "status": {"type": "string", "description": "New status"}
+                },
+                "required": ["suite_id"]
+            }
+        ),
+        Tool(
+            name="test_delete_suite",
+            description="Delete a test suite",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "The test suite ID"}
+                },
+                "required": ["suite_id"]
+            }
+        ),
+        Tool(
+            name="test_export_suite",
+            description="Export a test suite as Playwright or Cypress code",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "The test suite ID"},
+                    "framework": {"type": "string", "description": "Export framework (playwright, cypress)"},
+                    "language": {"type": "string", "description": "Programming language (typescript, javascript, python)"}
+                },
+                "required": ["suite_id"]
+            }
+        ),
+        
+        # ===== Test Cases =====
+        Tool(
+            name="test_list_cases",
+            description="Get all test cases, optionally filtered by suite",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "Optional: Filter by suite ID"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="test_get_case",
+            description="Get a specific test case with its steps",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string", "description": "The test case ID"}
+                },
+                "required": ["case_id"]
+            }
+        ),
+        Tool(
+            name="test_create_case",
+            description="Create a new test case",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "Parent suite ID"},
+                    "name": {"type": "string", "description": "Test case name"},
+                    "description": {"type": "string", "description": "Test case description"},
+                    "priority": {"type": "string", "description": "Priority (low, medium, high, critical)"},
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": {"type": "string", "description": "Step type (navigate, click, fill, assert, etc.)"},
+                                "selector": {"type": "string", "description": "CSS/XPath selector"},
+                                "value": {"type": "string", "description": "Input value or expected value"},
+                                "description": {"type": "string", "description": "Step description"}
+                            }
+                        },
+                        "description": "Test steps"
+                    }
+                },
+                "required": ["suite_id", "name"]
+            }
+        ),
+        Tool(
+            name="test_update_case",
+            description="Update an existing test case",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string", "description": "The test case ID"},
+                    "name": {"type": "string", "description": "New case name"},
+                    "description": {"type": "string", "description": "New description"},
+                    "priority": {"type": "string", "description": "New priority"},
+                    "status": {"type": "string", "description": "New status"},
+                    "steps": {"type": "array", "items": {"type": "object"}, "description": "Updated test steps"}
+                },
+                "required": ["case_id"]
+            }
+        ),
+        Tool(
+            name="test_delete_case",
+            description="Delete a test case",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string", "description": "The test case ID"}
+                },
+                "required": ["case_id"]
+            }
+        ),
+        
+        # ===== Test Runs =====
+        Tool(
+            name="test_list_runs",
+            description="Get all test runs, optionally filtered by suite",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "Optional: Filter by suite ID"}
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="test_get_run",
+            description="Get a specific test run with results",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string", "description": "The test run ID"}
+                },
+                "required": ["run_id"]
+            }
+        ),
+        Tool(
+            name="test_trigger_run",
+            description="Trigger a new test run for a suite",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "suite_id": {"type": "string", "description": "Suite ID to run"},
+                    "environment": {"type": "string", "description": "Target environment (e.g., 'staging', 'production')"}
+                },
+                "required": ["suite_id"]
+            }
+        ),
+        
+        # ===== Test Scenarios =====
+        Tool(
+            name="test_list_scenarios",
+            description="Get all test scenarios for a project",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "Project ID to filter scenarios"}
+                },
+                "required": ["project_id"]
+            }
+        ),
+        Tool(
+            name="test_get_scenario",
+            description="Get a specific test scenario",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "scenario_id": {"type": "string", "description": "The test scenario ID"}
+                },
+                "required": ["scenario_id"]
+            }
+        ),
+        Tool(
+            name="test_create_scenario",
+            description="Create a new test scenario",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "Parent project ID"},
+                    "name": {"type": "string", "description": "Scenario name"},
+                    "description": {"type": "string", "description": "Scenario description"},
+                    "test_steps": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "Test steps for the scenario"
+                    },
+                    "self_healing_enabled": {"type": "boolean", "description": "Enable AI self-healing for selectors"}
+                },
+                "required": ["project_id", "name"]
+            }
+        ),
+        Tool(
+            name="test_execute_scenario",
+            description="Execute a test scenario in a cloud browser",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "scenario_id": {"type": "string", "description": "The scenario ID to execute"},
+                    "environment": {"type": "string", "description": "Target environment"}
+                },
+                "required": ["scenario_id"]
+            }
+        ),
+        Tool(
+            name="test_export_scenario",
+            description="Export a test scenario as Playwright or Cypress code",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "scenario_id": {"type": "string", "description": "The scenario ID to export"},
+                    "framework": {"type": "string", "description": "Export framework (playwright, cypress)"},
+                    "language": {"type": "string", "description": "Programming language"}
+                },
+                "required": ["scenario_id"]
+            }
+        ),
+        
+        # ===== AI Generation =====
+        Tool(
+            name="test_generate_test",
+            description="Generate a test case from a natural language prompt using AI",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Natural language description of the test to generate"},
+                    "base_url": {"type": "string", "description": "Base URL of the application to test"},
+                    "project_id": {"type": "string", "description": "Optional: Project ID to associate the test with"}
+                },
+                "required": ["prompt", "base_url"]
+            }
+        ),
+        Tool(
+            name="test_analyze_app",
+            description="Analyze an application URL and get AI-suggested test scenarios",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "URL of the application to analyze"}
+                },
+                "required": ["url"]
+            }
+        ),
+        Tool(
+            name="test_ai_chat",
+            description="Chat with AI for test automation assistance and advice",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string", "description": "Your message or question"},
+                    "context": {"type": "string", "description": "Optional: Additional context about your testing needs"}
+                },
+                "required": ["message"]
+            }
+        ),
+        
+        # ===== Recording =====
+        Tool(
+            name="test_start_recording",
+            description="Start a browser recording session to capture user actions",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "Project ID to associate the recording with"},
+                    "url": {"type": "string", "description": "URL to start recording at"}
+                },
+                "required": ["project_id", "url"]
+            }
+        ),
+        Tool(
+            name="test_stop_recording",
+            description="Stop a recording session and get the recorded test steps",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "Recording session ID"}
+                },
+                "required": ["session_id"]
+            }
+        ),
+    ]
+
+
+@server.call_tool()
+async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
+    """Handle tool execution requests."""
+    client = get_client()
+
+    api_token = arguments.pop('_api_token', None)
+    token_ctx = _request_token.set(api_token)
+
+    try:
+        result: dict[str, Any] = {}
+        
+        # ===== Health =====
+        if name == "test_health_check":
+            result = await client.health_check()
+        
+        # ===== Test Projects =====
+        elif name == "test_list_projects":
+            result = await client.list_test_projects()
+        elif name == "test_get_project":
+            result = await client.get_test_project(arguments["project_id"])
+        elif name == "test_create_project":
+            result = await client.create_test_project(arguments)
+        elif name == "test_update_project":
+            project_id = arguments.pop("project_id")
+            result = await client.update_test_project(project_id, arguments)
+        elif name == "test_delete_project":
+            result = await client.delete_test_project(arguments["project_id"])
+        
+        # ===== Test Suites =====
+        elif name == "test_list_suites":
+            result = await client.list_test_suites(arguments.get("project_id"))
+        elif name == "test_get_suite":
+            result = await client.get_test_suite(arguments["suite_id"])
+        elif name == "test_create_suite":
+            result = await client.create_test_suite(arguments)
+        elif name == "test_update_suite":
+            suite_id = arguments.pop("suite_id")
+            result = await client.update_test_suite(suite_id, arguments)
+        elif name == "test_delete_suite":
+            result = await client.delete_test_suite(arguments["suite_id"])
+        elif name == "test_export_suite":
+            result = await client.export_test_suite(
+                arguments["suite_id"],
+                arguments.get("framework", "playwright"),
+                arguments.get("language", "typescript")
+            )
+        
+        # ===== Test Cases =====
+        elif name == "test_list_cases":
+            result = await client.list_test_cases(arguments.get("suite_id"))
+        elif name == "test_get_case":
+            result = await client.get_test_case(arguments["case_id"])
+        elif name == "test_create_case":
+            result = await client.create_test_case(arguments)
+        elif name == "test_update_case":
+            case_id = arguments.pop("case_id")
+            result = await client.update_test_case(case_id, arguments)
+        elif name == "test_delete_case":
+            result = await client.delete_test_case(arguments["case_id"])
+        
+        # ===== Test Runs =====
+        elif name == "test_list_runs":
+            result = await client.list_test_runs(arguments.get("suite_id"))
+        elif name == "test_get_run":
+            result = await client.get_test_run(arguments["run_id"])
+        elif name == "test_trigger_run":
+            result = await client.trigger_test_run(arguments)
+        
+        # ===== Test Scenarios =====
+        elif name == "test_list_scenarios":
+            result = await client.list_test_scenarios(arguments["project_id"])
+        elif name == "test_get_scenario":
+            result = await client.get_test_scenario(arguments["scenario_id"])
+        elif name == "test_create_scenario":
+            result = await client.create_test_scenario(arguments)
+        elif name == "test_execute_scenario":
+            result = await client.execute_test_scenario(
+                arguments["scenario_id"],
+                {"environment": arguments.get("environment")} if arguments.get("environment") else None
+            )
+        elif name == "test_export_scenario":
+            result = await client.export_test_scenario(
+                arguments["scenario_id"],
+                arguments.get("framework", "playwright"),
+                arguments.get("language", "typescript")
+            )
+        
+        # ===== AI Generation =====
+        elif name == "test_generate_test":
+            result = await client.generate_test(arguments)
+        elif name == "test_analyze_app":
+            result = await client.analyze_app(arguments["url"])
+        elif name == "test_ai_chat":
+            result = await client.ai_chat(arguments["message"], arguments.get("context"))
+        
+        # ===== Recording =====
+        elif name == "test_start_recording":
+            result = await client.start_recording(arguments["project_id"], arguments["url"])
+        elif name == "test_stop_recording":
+            result = await client.stop_recording(arguments["session_id"])
+        
+        else:
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"Unknown tool: {name}")],
+                isError=True
+            )
+        
+        return CallToolResult(
+            content=[TextContent(type="text", text=format_response(result))]
+        )
+    
+    except PlateTestAPIError as e:
+        return CallToolResult(
+            content=[TextContent(
+                type="text",
+                text=f"API Error ({e.status_code}): {e.title}\n{e.detail}"
+            )],
+            isError=True
+        )
+
+    except Exception as e:
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"Error: {str(e)}")],
+            isError=True
+        )
+
+    finally:
+        _request_token.reset(token_ctx)
+
+
+async def run_server():
+    """Run the MCP server in stdio mode."""
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(
+            read_stream,
+            write_stream,
+            server.create_initialization_options()
+        )
+
+
+async def run_sse_server(host: str = "0.0.0.0", port: int = 8093):
+    """Run the MCP server in SSE mode for Kubernetes deployment."""
+    import uvicorn
+    
+    sse = SseServerTransport("/messages/")
+    
+    async def handle_sse(request):
+        async with sse.connect_sse(
+            request.scope, request.receive, request._send
+        ) as streams:
+            await server.run(
+                streams[0], streams[1], server.create_initialization_options()
+            )
+    
+    async def health_check(request):
+        return JSONResponse({"status": "healthy", "service": "plate-assure-mcp"})
+    
+    starlette_app = Starlette(
+        debug=settings.debug,
+        routes=[
+            Route("/health", health_check),
+            Route("/sse", handle_sse),
+        ],
+    )
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/messages"):
+            await sse.handle_post_message(scope, receive, send)
+        else:
+            await starlette_app(scope, receive, send)
+
+    config = uvicorn.Config(app, host=host, port=port, log_level="info")
+    server_instance = uvicorn.Server(config)
+    await server_instance.serve()
+
+
+def main():
+    """Main entry point."""
+    # Check if running in SSE mode (for Kubernetes)
+    transport_mode = os.getenv("MCP_TRANSPORT", "stdio")
+    
+    if transport_mode == "sse":
+        host = os.getenv("MCP_HOST", "0.0.0.0")
+        port = int(os.getenv("MCP_PORT", "8093"))
+        asyncio.run(run_sse_server(host, port))
+    else:
+        asyncio.run(run_server())
+
+
+if __name__ == "__main__":
+    main()
