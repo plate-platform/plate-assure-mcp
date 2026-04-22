@@ -213,6 +213,42 @@ class PlateTestClient:
         """Stop a recording session and get the recorded steps."""
         return await self._request("POST", f"/api/v1/recordings/{session_id}/stop")
     
+    # ===== Workspace Test Runs =====
+    async def start_workspace_run(
+        self,
+        project_id: str,
+        file_path: Optional[str] = None,
+        test_class: Optional[str] = None,
+        test_method: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Start an asynchronous workspace test run (mvn/gradle/pytest)."""
+        body: dict[str, Any] = {}
+        if file_path:
+            body["file_path"] = file_path
+        if test_class:
+            body["test_class"] = test_class
+        if test_method:
+            body["test_method"] = test_method
+        return await self._request(
+            "POST",
+            f"/api/v1/projects/{project_id}/workspace/run-test",
+            json=body,
+        )
+
+    async def get_workspace_run(self, project_id: str, run_id: str) -> dict[str, Any]:
+        """Poll the status of a workspace test run."""
+        return await self._request(
+            "GET",
+            f"/api/v1/projects/{project_id}/workspace/run-test/{run_id}",
+        )
+
+    async def cancel_workspace_run(self, project_id: str, run_id: str) -> dict[str, Any]:
+        """Cancel an in-progress workspace test run."""
+        return await self._request(
+            "DELETE",
+            f"/api/v1/projects/{project_id}/workspace/run-test/{run_id}",
+        )
+
     # ===== Browser Sessions =====
     async def start_browser_session(self, url: Optional[str] = None) -> dict[str, Any]:
         """Start a browser session."""

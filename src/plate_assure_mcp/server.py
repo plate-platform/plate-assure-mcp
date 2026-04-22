@@ -312,6 +312,67 @@ async def list_tools() -> list[Tool]:
             }
         ),
         
+        # ===== Workspace Test Runs =====
+        Tool(
+            name="test_start_workspace_run",
+            description=(
+                "Execute tests in the project's cloned workspace via its own build tool "
+                "(Maven / Gradle / pytest). "
+                "This is ASYNCHRONOUS: it returns a run_id immediately while the tests "
+                "continue running. You MUST then call test_get_workspace_run with that "
+                "run_id (polling every few seconds) until status is 'passed', 'failed', "
+                "or 'cancelled' before reporting results to the user. "
+                "Provide either test_class (e.g. 'com.example.LoginTest') or file_path "
+                "(workspace-relative, e.g. 'src/test/java/com/example/LoginTest.java'). "
+                "If neither is given, the full test suite runs."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"},
+                    "file_path": {"type": "string", "description": "Workspace-relative test file path (Java or Python). For Java, the fully-qualified class is derived automatically."},
+                    "test_class": {"type": "string", "description": "Fully-qualified Java class name (mutually exclusive with file_path for JVM projects)"},
+                    "test_method": {"type": "string", "description": "Optional: restrict execution to a single test method"},
+                },
+                "required": ["project_id"],
+            },
+        ),
+        Tool(
+            name="test_get_workspace_run",
+            description=(
+                "Poll the status of a workspace test run previously started with "
+                "test_start_workspace_run. Returns { status, build_tool, target_class, "
+                "started_at, ended_at?, duration_ms, exit_code?, error?, tail[] } where "
+                "status is one of 'running', 'passed', 'failed', 'cancelled' and tail "
+                "is the most recent output lines (up to 200). "
+                "Call this repeatedly (every 2-5 seconds) until status != 'running'."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"},
+                    "run_id": {"type": "string", "description": "The run ID returned by test_start_workspace_run"},
+                },
+                "required": ["project_id", "run_id"],
+            },
+        ),
+        Tool(
+            name="test_cancel_workspace_run",
+            description=(
+                "Cancel (kill) an in-progress workspace test run. DESTRUCTIVE: this "
+                "terminates the underlying build process and cannot be undone. Confirm "
+                "with the user before calling. Only valid while status is 'running'."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"},
+                    "run_id": {"type": "string", "description": "The run ID to cancel"},
+                },
+                "required": ["project_id", "run_id"],
+            },
+        ),
+
         # ===== Test Scenarios =====
         Tool(
             name="test_list_scenarios",
@@ -513,6 +574,19 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
         elif name == "test_trigger_run":
             result = await client.trigger_test_run(arguments)
         
+        # ===== Workspace Test Runs =====
+        elif name == "test_start_workspace_run":
+            result = await client.start_workspace_run(
+                arguments["project_id"],
+                file_path=arguments.get("file_path"),
+                test_class=arguments.get("test_class"),
+                test_method=arguments.get("test_method"),
+            )
+        elif name == "test_get_workspace_run":
+            result = await client.get_workspace_run(arguments["project_id"], arguments["run_id"])
+        elif name == "test_cancel_workspace_run":
+            result = await client.cancel_workspace_run(arguments["project_id"], arguments["run_id"])
+
         # ===== Test Scenarios =====
         elif name == "test_list_scenarios":
             result = await client.list_test_scenarios(arguments["project_id"])
