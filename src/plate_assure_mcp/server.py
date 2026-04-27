@@ -373,6 +373,45 @@ async def list_tools() -> list[Tool]:
             },
         ),
 
+        # ===== Workspace File Access =====
+        Tool(
+            name="workspace_read_file",
+            description=(
+                "Read the full content of a file from the project's cloned workspace. "
+                "Use this to inspect existing test code, configuration files (pom.xml, "
+                "build.gradle, requirements.txt), or any other file before making edits. "
+                "Returns the file content as a string along with its language and size."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"},
+                    "path": {"type": "string", "description": "Workspace-relative file path, e.g. 'src/test/java/com/example/LoginTest.java' or 'pom.xml'"},
+                },
+                "required": ["project_id", "path"],
+            },
+        ),
+        Tool(
+            name="workspace_write_file",
+            description=(
+                "Write (create or overwrite) a file in the project's cloned workspace. "
+                "Use this to implement code changes: edit test files, add new test classes, "
+                "update pom.xml dependencies, modify configuration files, etc. "
+                "Always read the file first with workspace_read_file so you preserve "
+                "existing content you are not changing. After writing, you can trigger a "
+                "test run with test_start_workspace_run to verify the changes work."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The test project ID"},
+                    "path": {"type": "string", "description": "Workspace-relative file path to write, e.g. 'src/test/java/com/example/LoginTest.java'"},
+                    "content": {"type": "string", "description": "The full file content to write"},
+                },
+                "required": ["project_id", "path", "content"],
+            },
+        ),
+
         # ===== Test Scenarios =====
         Tool(
             name="test_list_scenarios",
@@ -586,6 +625,12 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
             result = await client.get_workspace_run(arguments["project_id"], arguments["run_id"])
         elif name == "test_cancel_workspace_run":
             result = await client.cancel_workspace_run(arguments["project_id"], arguments["run_id"])
+
+        # ===== Workspace File Access =====
+        elif name == "workspace_read_file":
+            result = await client.read_workspace_file(arguments["project_id"], arguments["path"])
+        elif name == "workspace_write_file":
+            result = await client.write_workspace_file(arguments["project_id"], arguments["path"], arguments["content"])
 
         # ===== Test Scenarios =====
         elif name == "test_list_scenarios":

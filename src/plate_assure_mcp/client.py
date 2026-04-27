@@ -249,6 +249,22 @@ class PlateTestClient:
             f"/api/v1/projects/{project_id}/workspace/run-test/{run_id}",
         )
 
+    async def read_workspace_file(self, project_id: str, path: str) -> dict[str, Any]:
+        """Read a file from the project workspace."""
+        return await self._request(
+            "POST",
+            f"/api/v1/projects/{project_id}/workspace/file/read",
+            json={"path": path},
+        )
+
+    async def write_workspace_file(self, project_id: str, path: str, content: str) -> dict[str, Any]:
+        """Write content to a file in the project workspace."""
+        return await self._request(
+            "POST",
+            f"/api/v1/projects/{project_id}/workspace/file/write",
+            json={"path": path, "content": content},
+        )
+
     # ===== Browser Sessions =====
     async def start_browser_session(self, url: Optional[str] = None) -> dict[str, Any]:
         """Start a browser session."""
