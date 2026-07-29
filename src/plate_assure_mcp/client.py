@@ -147,7 +147,25 @@ class PlateTestClient:
     async def delete_test_case(self, case_id: str) -> dict[str, Any]:
         """Delete a test case."""
         return await self._request("DELETE", f"/api/v1/test-cases/{case_id}")
-    
+
+    # ===== Agent QA (testing AI agents) =====
+    async def list_agent_qa_agents(self, project_id: str) -> dict[str, Any]:
+        """List AI agents registered under test for a project (id + name + tools)."""
+        return await self._request("GET", "/api/v1/agent-qa/agents", params={"project_id": project_id})
+
+    async def list_agent_qa_environments(self, project_id: str) -> dict[str, Any]:
+        """List evaluation environments for a project (id + name + type)."""
+        return await self._request("GET", "/api/v1/agent-qa/environments", params={"project_id": project_id})
+
+    async def create_agent_test_draft(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Create a status=draft agent test case from a user-confirmed proposal.
+
+        The server is the security boundary: it forces status=draft + assistant
+        provenance, re-validates the proposal, and enforces that the agent and
+        environment belong to the project. Never trusts a client-supplied status.
+        """
+        return await self._request("POST", "/api/v1/agent-qa/tests/draft", json=data)
+
     # ===== Test Runs =====
     async def list_test_runs(self, suite_id: Optional[str] = None) -> dict[str, Any]:
         """Get all test runs, optionally filtered by suite."""

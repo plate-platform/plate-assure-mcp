@@ -542,6 +542,90 @@ async def list_tools() -> list[Tool]:
                 "required": ["session_id"]
             }
         ),
+
+        # ===== Agent QA (testing AI agents, not browser/UI tests) =====
+        Tool(
+            name="list_agent_qa_agents",
+            description=(
+                "List the AI agents registered under test for an Agent QA project "
+                "(returns each agent's id, name, and available tools). Use this to "
+                "resolve an agent the user names into its real agent_id before "
+                "creating a test — never invent an id."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The Agent QA project id (same as the test project id; provided in the page context)."}
+                },
+                "required": ["project_id"]
+            }
+        ),
+        Tool(
+            name="list_agent_qa_environments",
+            description=(
+                "List the evaluation environments for an Agent QA project (returns "
+                "each environment's id, name, and type). Use this to resolve an "
+                "environment the user names into its real environment_id before "
+                "creating a test — never invent an id."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The Agent QA project id (provided in the page context)."}
+                },
+                "required": ["project_id"]
+            }
+        ),
+        Tool(
+            name="create_agent_test_draft",
+            description=(
+                "Create an Agent QA test case from a user-confirmed proposal. The "
+                "server ALWAYS creates it as a DRAFT (never active/runnable) for the "
+                "user to review and approve — you cannot bypass that. First resolve "
+                "the real agent_id (list_agent_qa_agents) and environment_id "
+                "(list_agent_qa_environments); the project_id is in the page context. "
+                "Only call this after the user has confirmed they want the test created."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string", "description": "The Agent QA project id (from the page context)."},
+                    "agent_id": {"type": "string", "description": "The agent under test — a real id from list_agent_qa_agents."},
+                    "environment_id": {"type": "string", "description": "The evaluation environment — a real id from list_agent_qa_environments."},
+                    "idempotency_key": {"type": "string", "description": "Optional stable key so a retry doesn't create a duplicate draft."},
+                    "origin_proposal_reference": {"type": "string", "description": "Optional provenance note (e.g. a short summary of the proposal it came from)."},
+                    "proposal": {
+                        "type": "object",
+                        "description": "The test specification.",
+                        "properties": {
+                            "name": {"type": "string", "description": "Human-readable test name."},
+                            "mode": {"type": "string", "enum": ["scripted", "simulated", "manual"], "description": "scripted=fixed user turns; simulated=AI persona pursues a goal; manual=human chats interactively."},
+                            "persona": {"type": "string", "description": "Required for 'simulated' mode: the user the AI simulator role-plays (situation + goal + tone)."},
+                            "goal": {"type": "string", "description": "Required for 'simulated' and 'manual' modes: what the user is trying to achieve."},
+                            "max_turns": {"type": "integer", "description": "Optional turn cap for simulated/manual modes."},
+                            "turns": {"type": "array", "items": {"type": "string"}, "description": "Required for 'scripted' mode: the ordered user messages to send."},
+                            "checks": {
+                                "type": "array",
+                                "description": "The evals that grade the run.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "type": {"type": "string", "enum": ["required_tool", "forbidden_tool", "output_contains", "output_not_contains", "judge_goal_completion", "judge_grounding"], "description": "Check type."},
+                                        "tool": {"type": "string", "description": "Required for required_tool/forbidden_tool: the tool name."},
+                                        "value": {"type": "string", "description": "Required for output_contains/output_not_contains: the substring."},
+                                        "criterion": {"type": "string", "description": "Required for judge_* checks: the rubric the LLM judge grades against."},
+                                        "critical": {"type": "boolean", "description": "If true this check is a VETO — its failure fails the whole run. Judge checks can NEVER be critical (they are advisory until calibrated)."}
+                                    },
+                                    "required": ["type"]
+                                }
+                            }
+                        },
+                        "required": ["name", "mode"]
+                    }
+                },
+                "required": ["project_id", "agent_id", "environment_id", "proposal"]
+            }
+        ),
     ]
 
 
@@ -664,7 +748,17 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
             result = await client.start_recording(arguments["project_id"], arguments["url"])
         elif name == "test_stop_recording":
             result = await client.stop_recording(arguments["session_id"])
-        
+
+        # ===== Agent QA (testing AI agents) =====
+        elif name == "list_agent_qa_agents":
+            result = await client.list_agent_qa_agents(arguments["project_id"])
+        elif name == "list_agent_qa_environments":
+            result = await client.list_agent_qa_environments(arguments["project_id"])
+        elif name == "create_agent_test_draft":
+            # arguments already match the endpoint body:
+            # {project_id, agent_id, environment_id, proposal, idempotency_key?, origin_proposal_reference?}
+            result = await client.create_agent_test_draft(arguments)
+
         else:
             return CallToolResult(
                 content=[TextContent(type="text", text=f"Unknown tool: {name}")],
